@@ -1,7 +1,7 @@
 //! "Open with…": the programs a file can be opened with (`want = "choices"`), and making one of them the default for the
 //! file's extension (`want = "set_default"`), written into the shared override file with its comments kept.
 //!
-//! The list: the program that opens the file now (marked), the command engines of the configuration, the desktop's
+//! The list: the program that opens the file now (marked), the command engines a type group of the file names, the desktop's
 //! applications for the file's MIME type (`mimeapps.list`, `mimeinfo.cache` under the XDG directories; not the ones
 //! that need a terminal), the tool's editor and the desktop's opener. Each program once.
 
@@ -28,7 +28,8 @@ pub fn choices(path: &Path, cfg: &Value) -> Value {
     let now = lvim_fuzzy_plugin::types::engine_for(path, cfg).map(|(_, e)| e);
     let info = lvim_fuzzy_plugin::FileInfo::of(path);
     let mime = lvim_fuzzy_plugin::types::mime_of(path, &info.ext);
-    let list = gather(cfg, &mime, &desktop_dirs(), &config_home());
+    let wanted = engines_of(cfg, &info, &mime);
+    let list = gather(cfg, &wanted, &mime, &desktop_dirs(), &config_home());
     let items: Vec<Value> = list
         .iter()
         .map(|c| {
@@ -43,8 +44,24 @@ pub fn choices(path: &Path, cfg: &Value) -> Value {
     json!({"op": "choices", "mime": mime, "ext": info.ext, "items": first})
 }
 
-/// Every program for a file of `mime`, each once (by its command), in the order the list shows them.
-pub fn gather(cfg: &Value, mime: &str, data_dirs: &[PathBuf], config_home: &Path) -> Vec<Choice> {
+/// The engines of every type group the file belongs to (not only the one that wins): the configuration's programs
+/// for this kind of file.
+fn engines_of(cfg: &Value, info: &lvim_fuzzy_plugin::FileInfo, mime: &str) -> HashSet<String> {
+    lvim_fuzzy_plugin::types::groups(cfg)
+        .into_iter()
+        .filter(|g| {
+            g.ext.as_ref().is_none_or(|v| v.iter().any(|e| e == "*" || *e == info.ext))
+                && g.names.as_ref().is_none_or(|v| v.contains(&info.name))
+                && g.kind.as_ref().is_none_or(|v| v.contains(&info.kind))
+                && g.mime.as_ref().is_none_or(|v| !mime.is_empty() && v.iter().any(|p| lvim_fuzzy_plugin::types::mime_matches(p, mime)))
+        })
+        .map(|g| g.engine)
+        .collect()
+}
+
+/// Every program for a file of `mime`, each once (by its command), in the order the list shows them. Of the
+/// configuration's engines only those in `wanted` (a type group of the file names them).
+pub fn gather(cfg: &Value, wanted: &HashSet<String>, mime: &str, data_dirs: &[PathBuf], config_home: &Path) -> Vec<Choice> {
     let mut out: Vec<Choice> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut push = |c: Choice, out: &mut Vec<Choice>| {
@@ -56,7 +73,7 @@ pub fn gather(cfg: &Value, mime: &str, data_dirs: &[PathBuf], config_home: &Path
     let apps = desktop_apps(mime, data_dirs, config_home);
     // the engines of the configuration whose program is there (one made from a desktop app keeps the app's name)
     if let Some(engines) = cfg["engines"].as_object() {
-        for (name, e) in engines {
+        for (name, e) in engines.iter().filter(|(n, _)| wanted.contains(*n)) {
             let Some(cmd) = e["command"].as_str().filter(|c| !c.trim().is_empty()) else { continue };
             if e["kind"].as_str().unwrap_or("command") != "command" {
                 continue;
@@ -334,7 +351,7 @@ mod tests {
         app("gone.desktop", "Name=Gone\nExec=no-such-program-here %f");
         std::fs::write(data.join("applications/mimeinfo.cache"), "[MIME Cache]\naudio/mp4=one.desktop;two.desktop;term.desktop;gone.desktop;\n").unwrap();
         std::fs::write(conf.join("mimeapps.list"), "[Default Applications]\naudio/mp4=two.desktop;\n").unwrap();
-        let list = gather(&json!({}), "audio/mp4", std::slice::from_ref(&data), &conf);
+        let list = gather(&json!({}), &HashSet::new(), "audio/mp4", std::slice::from_ref(&data), &conf);
         let names: Vec<&str> = list.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(&names[..2], ["Two", "One"], "{names:?}");
         assert!(!names.contains(&"Term") && !names.contains(&"Gone"), "{names:?}");
@@ -342,5 +359,20 @@ mod tests {
         assert_eq!(list[0].engine, "desktop-two");
         assert!(list.iter().any(|c| c.engine == "editor" && c.command.is_none()));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_configured_program_is_listed_only_for_its_own_files() {
+        let cfg = json!({
+            "types": {"video": {"mime": ["video/*"], "engine": "player"}, "docs": {"ext": ["doc"], "engine": "writer"}},
+            "engines": {"player": {"kind": "command", "command": "sh -c play {}"}, "writer": {"kind": "command", "command": "sh -c write {}"}}
+        });
+        let info = |name: &str, ext: &str| lvim_fuzzy_plugin::FileInfo { name: name.into(), ext: ext.into(), kind: "binary".into(), mime: None };
+        let doc = engines_of(&cfg, &info("a.doc", "doc"), "application/msword");
+        assert_eq!(doc, HashSet::from(["writer".to_string()]));
+        let list = gather(&cfg, &doc, "", &[], Path::new("/nonexistent"));
+        assert!(list.iter().any(|c| c.engine == "writer"));
+        assert!(!list.iter().any(|c| c.engine == "player"), "{list:?}");
+        assert_eq!(engines_of(&cfg, &info("a.mp4", "mp4"), "video/mp4"), HashSet::from(["player".to_string()]));
     }
 }
