@@ -7,6 +7,12 @@
 //! The request's context: `{ "call": "open", "path": "…", "config": { … } }`; `config` is the plugin's settings merged
 //! from its defaults, the shared override file and the asking tool's own override. Which engine opens a file is
 //! chosen by its `[config.types.*]` group (see `plugin.toml`).
+//!
+//! With `"want": "choices"` the answer is the list of programs the file can be opened with (`{"op":"choices","items":[…]}`),
+//! with `"want": "set_default"` (`engine`, `command`, `override`) that program becomes the default for the file's extension
+//! in the shared override file (see [`choices`]).
+
+pub mod choices;
 
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -43,6 +49,12 @@ pub fn answer(ctx: &Value) -> Result<Value, String> {
     }
     let path = Path::new(ctx["path"].as_str().ok_or("no `path`")?);
     let cfg = &ctx["config"];
+    // "open with…" (lvc `aO`): the programs for the file, and one made the default for its extension
+    match ctx["want"].as_str() {
+        Some("choices") => return Ok(choices::choices(path, cfg)),
+        Some("set_default") => return choices::set_default(path, ctx),
+        _ => {}
+    }
     let Some((group, engine)) = lvim_fuzzy_plugin::types::engine_for(path, cfg) else { return Ok(json!({"op": "pass"})) };
     Ok(match engine.as_str() {
         "editor" => json!({"op": "open", "action": "editor"}),

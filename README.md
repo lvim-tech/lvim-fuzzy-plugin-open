@@ -36,6 +36,15 @@ One `open` instruction (`lvim_fuzzy_ui::open` reads it):
 | `{"op":"open","missing":["`imv` is not installed (…)"]}` | says so, opens nothing |
 | `{"op":"pass"}` | no plugin has an answer for the file |
 
+**Open with…** (lvc `aO`): with `"want": "choices"` in the call the answer is the list of programs for the file —
+`{"op":"choices","ext":"m4a","mime":"audio/mp4","items":[{"engine","label","command","source","default"}, …]}`: the one
+that opens it now (`default`), the command engines of the configuration, the desktop's applications for its MIME type
+(`mimeapps.list`, `mimeinfo.cache`; not those that need a terminal), the tool's editor (`command` null) and `xdg-open`.
+With `"want": "set_default"` (`engine`, `command`, `override` = the shared override file) the program becomes the default
+for the file's **extension**: `[types.ext-<ext>]` (`priority = 100`, over a MIME group) and, for a desktop application,
+`[engines.desktop-<id>]` are written into the file, everything else in it — comments too — as it was; an engine the
+configuration has already is not defined again. The answer: `{"op":"done","file":…}`.
+
 ## Configuration
 
 Defaults: text and directories → `editor`, everything else → `system` (`xdg-open`).
